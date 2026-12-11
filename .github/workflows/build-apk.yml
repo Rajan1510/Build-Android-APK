@@ -3,7 +3,7 @@ name: Build Android APK
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
+    branches: [ main, v2-3d-levels-music, 'feature/**' ]
 
 jobs:
   build:
@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
@@ -20,40 +20,160 @@ jobs:
         with:
           channel: 'stable'
 
-      - name: Generate Flutter project & configure Android 11+ and 4-7 inch screens
+      - name: Generate Project, Custom Orange Icon, Audio & Android 11+ Config
         run: |
+          pip install pillow
           flutter create --org com.puzzle --project-name block_out_puzzle app_build
-          cp lib/main.dart app_build/lib/main.dart
+
+          if [ -f "lib/main.dart" ]; then
+            cp lib/main.dart app_build/lib/main.dart
+          elif [ -f "main.dart" ]; then
+            cp main.dart app_build/lib/main.dart
+          else
+            echo "ERROR: lib/main.dart not found!"
+            exit 1
+          fi
+
+          cd app_build
+          flutter pub add audioplayers
+          flutter pub add --dev flutter_launcher_icons
+
+          mkdir -p assets/audio
 
           python3 - << 'EOF'
-          import os, re
+          import os, re, math, wave, struct
+          from PIL import Image, ImageDraw
 
-          # 1. Configure Android 11 (API 30) to latest (API 35)
-          kts_path = "app_build/android/app/build.gradle.kts"
-          groovy_path = "app_build/android/app/build.gradle"
+          # 1. Generate 1024x1024 Custom Orange App Icon (matching uploaded image)
+          def make_icon(bg_color, path):
+              S = 2048
+              img = Image.new("RGBA", (S, S), bg_color)
+              d = ImageDraw.Draw(img)
+              orange = (235, 94, 40, 255)
 
-          if os.path.exists(kts_path):
-              with open(kts_path, "r") as f:
-                  txt = f.read()
-              txt = txt.replace("flutter.minSdkVersion", "30")
-              txt = txt.replace("flutter.targetSdkVersion", "35")
-              txt = txt.replace("flutter.compileSdkVersion", "35")
-              with open(kts_path, "w") as f:
-                  f.write(txt)
-          elif os.path.exists(groovy_path):
-              with open(groovy_path, "r") as f:
-                  txt = f.read()
-              txt = txt.replace("flutter.minSdkVersion", "30")
-              txt = txt.replace("flutter.targetSdkVersion", "35")
-              txt = txt.replace("flutter.compileSdkVersion", "35")
-              with open(groovy_path, "w") as f:
-                  f.write(txt)
+              # Center rounded square
+              cx, cy = int(S * 0.535), int(S * 0.525)
+              sq = int(S * 0.125)
+              d.rounded_rectangle(
+                  [cx - sq, cy - sq, cx + sq, cy + sq],
+                  radius=int(S * 0.048),
+                  fill=orange,
+              )
 
-          # 2. Configure 4" to 7" screen support & portrait mode
-          manifest_path = "app_build/android/app/src/main/AndroidManifest.xml"
-          with open(manifest_path, "r") as f:
+              # Thick rounded wrap-around path
+              w = int(S * 0.095)
+              r = int(S * 0.11)
+              pts = [
+                  (int(S * 0.51), int(S * 0.21)),
+                  (int(S * 0.83 - r), int(S * 0.21)),
+              ]
+              # Top horizontal + top-right arc + right + bottom-right + bottom + bottom-left + left
+              d.line([(int(S * 0.51), int(S * 0.21)), (int(S * 0.72), int(S * 0.21))], fill=orange, width=w)
+              d.arc([int(S * 0.61), int(S * 0.21), int(S * 0.83), int(S * 0.43)], 270, 360, fill=orange, width=w)
+              d.line([(int(S * 0.83), int(S * 0.32)), (int(S * 0.83), int(S * 0.72))], fill=orange, width=w)
+              d.arc([int(S * 0.61), int(S * 0.61), int(S * 0.83), int(S * 0.83)], 0, 90, fill=orange, width=w)
+              d.line([(int(S * 0.72), int(S * 0.83)), (int(S * 0.33), int(S * 0.83))], fill=orange, width=w)
+              d.arc([int(S * 0.22), int(S * 0.61), int(S * 0.44), int(S * 0.83)], 90, 180, fill=orange, width=w)
+              d.line([(int(S * 0.22), int(S * 0.72)), (int(S * 0.22), int(S * 0.22))], fill=orange, width=w)
+
+              # Round endcap at start
+              cap_r = w // 2
+              sx, sy = int(S * 0.51), int(S * 0.21)
+              d.ellipse([sx - cap_r, sy - cap_r, sx + cap_r, sy + cap_r], fill=orange)
+
+              # Upward arrowhead at top-left
+              d.polygon(
+                  [(int(S * 0.22), int(S * 0.085)), (int(S * 0.095), int(S * 0.235)), (int(S * 0.345), int(S * 0.235))],
+                  fill=orange,
+              )
+
+              img = img.resize((1024, 1024), Image.Resampling.LANCZOS)
+              img.save(path, "PNG")
+
+          make_icon((255, 255, 255, 255), "assets/icon.png")
+          make_icon((0, 0, 0, 0), "assets/icon_fg.png")
+
+          # 2. Generate Ambient Marimba BGM + SFX WAV files
+          sr = 22050
+          def write_wav(filename, samples):
+              with wave.open(filename, "w") as wf:
+                  wf.setnchannels(1)
+                  wf.setsampwidth(2)
+                  wf.setframerate(sr)
+                  data = bytearray()
+                  for s in samples:
+                      val = max(-32767, min(32767, int(s * 32767)))
+                      data.extend(struct.pack("<h", val))
+                  wf.writeframes(bytes(data))
+
+          # Calm 8-second pentatonic loop (C4, E4, G4, A4, D4, G4, E4, C5)
+          notes = [261.63, 329.63, 392.00, 440.00, 293.66, 392.00, 329.63, 523.25]
+          bgm = [0.0] * (sr * 8)
+          for idx, freq in enumerate(notes):
+              start = idx * sr
+              for i in range(int(sr * 1.4)):
+                  if start + i >= len(bgm):
+                      break
+                  t = i / sr
+                  env = math.exp(-t * 3.2) * min(1.0, t / 0.015)
+                  tone = 0.24 * env * (math.sin(2 * math.pi * freq * t) + 0.25 * math.sin(4 * math.pi * freq * t))
+                  bgm[start + i] += tone
+          write_wav("assets/audio/bgm.wav", bgm)
+
+          # Pop SFX
+          pop = []
+          for i in range(int(sr * 0.14)):
+              t = i / sr
+              f = 420 + 600 * (t / 0.14)
+              env = math.exp(-t * 22)
+              pop.append(0.55 * env * math.sin(2 * math.pi * f * t))
+          write_wav("assets/audio/pop.wav", pop)
+
+          # Win Chime SFX
+          win = [0.0] * int(sr * 0.9)
+          for k, f in enumerate([523.25, 659.25, 783.99, 1046.50]):
+              st = int(k * sr * 0.12)
+              for i in range(int(sr * 0.45)):
+                  if st + i >= len(win):
+                      break
+                  t = i / sr
+                  env = math.exp(-t * 6.0)
+                  win[st + i] += 0.35 * env * math.sin(2 * math.pi * f * t)
+          write_wav("assets/audio/win.wav", win)
+
+          # 3. Update pubspec.yaml for assets & launcher icons
+          with open("pubspec.yaml", "r") as f:
+              pub = f.read()
+          pub = pub.replace("uses-material-design: true", "uses-material-design: true\n  assets:\n    - assets/audio/")
+          pub += (
+              "\nflutter_launcher_icons:\n"
+              "  android: true\n"
+              "  ios: true\n"
+              "  image_path: \"assets/icon.png\"\n"
+              "  adaptive_icon_background: \"#FFFFFF\"\n"
+              "  adaptive_icon_foreground: \"assets/icon_fg.png\"\n"
+              "  web:\n"
+              "    generate: true\n"
+              "    image_path: \"assets/icon.png\"\n"
+          )
+          with open("pubspec.yaml", "w") as f:
+              f.write(pub)
+
+          # 4. Android 11+ (API 30 to 35)
+          for gp in ["android/app/build.gradle.kts", "android/app/build.gradle"]:
+              if os.path.exists(gp):
+                  with open(gp, "r") as f:
+                      txt = f.read()
+                  txt = txt.replace("flutter.minSdkVersion", "30")
+                  txt = txt.replace("flutter.targetSdkVersion", "35")
+                  txt = txt.replace("flutter.compileSdkVersion", "35")
+                  with open(gp, "w") as f:
+                      f.write(txt)
+
+          # 5. Screen size 4" to 7" & Portrait lock
+          mp = "android/app/src/main/AndroidManifest.xml"
+          with open(mp, "r") as f:
               m = f.read()
-
           supports = (
               '\n    <supports-screens\n'
               '        android:smallScreens="true"\n'
@@ -64,16 +184,16 @@ jobs:
           m = re.sub(r'(<manifest[^>]*>)', r'\1' + supports, m, count=1)
           m = m.replace('android:label="block_out_puzzle"', 'android:label="Block Out Puzzle"')
           m = m.replace('<activity', '<activity\n            android:screenOrientation="portrait"', 1)
-
-          with open(manifest_path, "w") as f:
+          with open(mp, "w") as f:
               f.write(m)
           EOF
 
+          flutter pub get
+          dart run flutter_launcher_icons
+
       - name: Build Release APK
         working-directory: app_build
-        run: |
-          flutter pub get
-          flutter build apk --release
+        run: flutter build apk --release
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
