@@ -1,0 +1,82 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+
+      - name: Generate Flutter project & configure Android 11+ and 4-7 inch screens
+        run: |
+          flutter create --org com.puzzle --project-name block_out_puzzle app_build
+          cp lib/main.dart app_build/lib/main.dart
+
+          python3 - << 'EOF'
+          import os, re
+
+          # 1. Configure Android 11 (API 30) to latest (API 35)
+          kts_path = "app_build/android/app/build.gradle.kts"
+          groovy_path = "app_build/android/app/build.gradle"
+
+          if os.path.exists(kts_path):
+              with open(kts_path, "r") as f:
+                  txt = f.read()
+              txt = txt.replace("flutter.minSdkVersion", "30")
+              txt = txt.replace("flutter.targetSdkVersion", "35")
+              txt = txt.replace("flutter.compileSdkVersion", "35")
+              with open(kts_path, "w") as f:
+                  f.write(txt)
+          elif os.path.exists(groovy_path):
+              with open(groovy_path, "r") as f:
+                  txt = f.read()
+              txt = txt.replace("flutter.minSdkVersion", "30")
+              txt = txt.replace("flutter.targetSdkVersion", "35")
+              txt = txt.replace("flutter.compileSdkVersion", "35")
+              with open(groovy_path, "w") as f:
+                  f.write(txt)
+
+          # 2. Configure 4" to 7" screen support & portrait mode
+          manifest_path = "app_build/android/app/src/main/AndroidManifest.xml"
+          with open(manifest_path, "r") as f:
+              m = f.read()
+
+          supports = (
+              '\n    <supports-screens\n'
+              '        android:smallScreens="true"\n'
+              '        android:normalScreens="true"\n'
+              '        android:largeScreens="true"\n'
+              '        android:xlargeScreens="false" />\n'
+          )
+          m = re.sub(r'(<manifest[^>]*>)', r'\1' + supports, m, count=1)
+          m = m.replace('android:label="block_out_puzzle"', 'android:label="Block Out Puzzle"')
+          m = m.replace('<activity', '<activity\n            android:screenOrientation="portrait"', 1)
+
+          with open(manifest_path, "w") as f:
+              f.write(m)
+          EOF
+
+      - name: Build Release APK
+        working-directory: app_build
+        run: |
+          flutter pub get
+          flutter build apk --release
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: block-out-puzzle-apk
+          path: app_build/build/app/outputs/flutter-apk/app-release.apk
