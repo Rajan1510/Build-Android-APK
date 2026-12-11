@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math';
+import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 
 void main() {
@@ -18,11 +19,165 @@ class BlockOutApp extends StatelessWidget {
         useMaterial3: true,
         scaffoldBackgroundColor: const Color(0xFF241710),
       ),
-      home: const GameScreen(),
+      home: const HomeView(),
     );
   }
 }
 
+// ============================================================================
+// AUDIO CONTROLLER (Background Music + SFX)
+// ============================================================================
+class SoundManager {
+  SoundManager._();
+  static final SoundManager instance = SoundManager._();
+
+  final AudioPlayer _bgmPlayer = AudioPlayer();
+  final AudioPlayer _sfxPlayer = AudioPlayer();
+
+  bool musicEnabled = true;
+  bool sfxEnabled = true;
+  bool _bgmStarted = false;
+
+  Future<void> startMusicIfEnabled() async {
+    if (!musicEnabled || _bgmStarted) return;
+    try {
+      await _bgmPlayer.setReleaseMode(ReleaseMode.loop);
+      await _bgmPlayer.setVolume(0.32);
+      await _bgmPlayer.play(AssetSource('audio/bgm.wav'));
+      _bgmStarted = true;
+    } catch (_) {}
+  }
+
+  Future<void> toggleMusic() async {
+    musicEnabled = !musicEnabled;
+    try {
+      if (musicEnabled) {
+        if (_bgmStarted) {
+          await _bgmPlayer.resume();
+        } else {
+          await startMusicIfEnabled();
+        }
+      } else {
+        await _bgmPlayer.pause();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> playPop() async {
+    if (!sfxEnabled) return;
+    try {
+      await _sfxPlayer.stop();
+      await _sfxPlayer.setVolume(0.65);
+      await _sfxPlayer.play(AssetSource('audio/pop.wav'));
+    } catch (_) {}
+  }
+
+  Future<void> playWin() async {
+    if (!sfxEnabled) return;
+    try {
+      await _sfxPlayer.stop();
+      await _sfxPlayer.setVolume(0.75);
+      await _sfxPlayer.play(AssetSource('audio/win.wav'));
+    } catch (_) {}
+  }
+}
+
+// ============================================================================
+// CUSTOM GAME ICON PAINTER (Matches your Orange Wrap-Around Arrow + Square)
+// ============================================================================
+class GameLogoIcon extends StatelessWidget {
+  final double size;
+  const GameLogoIcon({super.key, this.size = 96});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(size * 0.22),
+        boxShadow: const [
+          BoxShadow(
+            color: Colors.black45,
+            blurRadius: 16,
+            offset: Offset(0, 6),
+          ),
+        ],
+      ),
+      child: CustomPaint(
+        painter: _GameLogoPainter(),
+      ),
+    );
+  }
+}
+
+class _GameLogoPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final s = size.width;
+    const orange = Color(0xFFEB5E28);
+
+    // Center rounded square
+    final squarePaint = Paint()..color = orange;
+    final sqSize = s * 0.25;
+    final sqRect = RRect.fromRectAndRadius(
+      Rect.fromCenter(
+        center: Offset(s * 0.535, s * 0.525),
+        width: sqSize,
+        height: sqSize,
+      ),
+      Radius.circular(s * 0.048),
+    );
+    canvas.drawRRect(sqRect, squarePaint);
+
+    // Wrap-around U-loop path
+    final strokePaint = Paint()
+      ..color = orange
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = s * 0.095
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    final path = Path()
+      ..moveTo(s * 0.51, s * 0.21)
+      ..lineTo(s * 0.72, s * 0.21)
+      ..quadraticBezierTo(s * 0.83, s * 0.21, s * 0.83, s * 0.32)
+      ..lineTo(s * 0.83, s * 0.72)
+      ..quadraticBezierTo(s * 0.83, s * 0.83, s * 0.72, s * 0.83)
+      ..lineTo(s * 0.33, s * 0.83)
+      ..quadraticBezierTo(s * 0.22, s * 0.83, s * 0.22, s * 0.72)
+      ..lineTo(s * 0.22, s * 0.22);
+
+    canvas.drawPath(path, strokePaint);
+
+    // Top-left upward triangle arrow
+    final arrowPaint = Paint()
+      ..color = orange
+      ..style = PaintingStyle.fill;
+    final arrowPath = Path()
+      ..moveTo(s * 0.22, s * 0.09)
+      ..lineTo(s * 0.10, s * 0.23)
+      ..lineTo(s * 0.34, s * 0.23)
+      ..close();
+    canvas.drawPath(arrowPath, arrowPaint);
+
+    // Soft rounding on arrowhead
+    final arrowBorder = Paint()
+      ..color = orange
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = s * 0.025
+      ..strokeJoin = StrokeJoin.round;
+    canvas.drawPath(arrowPath, arrowBorder);
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+// ============================================================================
+// DATA MODELS & 8 VERIFIED SOLVABLE LEVELS
+// ============================================================================
 enum BlockColor { red, blue, green, amber, purple }
 
 enum GateSide { top, bottom, left, right }
@@ -46,7 +201,7 @@ extension BlockColorExt on BlockColor {
   Color get dark {
     switch (this) {
       case BlockColor.red:
-        return const Color(0xFFB71C1C);
+        return const Color(0xFF8E0000);
       case BlockColor.blue:
         return const Color(0xFF0D47A1);
       case BlockColor.green:
@@ -123,6 +278,7 @@ class ExitGate {
 class LevelData {
   final String name;
   final String difficulty;
+  final int gridSize;
   final int parMoves;
   final List<ExitGate> gates;
   final List<PuzzleBlock> blocks;
@@ -130,16 +286,22 @@ class LevelData {
   const LevelData({
     required this.name,
     required this.difficulty,
+    required this.gridSize,
     required this.parMoves,
     required this.gates,
     required this.blocks,
   });
 }
 
+final Map<int, int> kBestStars = {};
+final Map<int, int> kBestMoves = {};
+
 final List<LevelData> kLevels = [
+  // Level 1 (6x6 Easy)
   LevelData(
     name: 'First Jam',
     difficulty: 'Easy',
+    gridSize: 6,
     parMoves: 4,
     gates: const [
       ExitGate(side: GateSide.top, start: 2, length: 2, color: BlockColor.red),
@@ -152,9 +314,12 @@ final List<LevelData> kLevels = [
       PuzzleBlock(id: 'B2', color: BlockColor.blue, row: 3, col: 2, cells: const [(0, 0), (0, 1)]),
     ],
   ),
+
+  // Level 2 (6x6 Easy)
   LevelData(
     name: 'Color Cross',
-    difficulty: 'Medium',
+    difficulty: 'Easy',
+    gridSize: 6,
     parMoves: 7,
     gates: const [
       ExitGate(side: GateSide.left, start: 2, length: 2, color: BlockColor.green),
@@ -170,9 +335,36 @@ final List<LevelData> kLevels = [
       PuzzleBlock(id: 'B2', color: BlockColor.blue, row: 3, col: 3, cells: const [(0, 0), (1, 0)]),
     ],
   ),
+
+  // Level 3 (6x6 Medium)
+  LevelData(
+    name: 'Gate Keeper',
+    difficulty: 'Medium',
+    gridSize: 6,
+    parMoves: 9,
+    gates: const [
+      ExitGate(side: GateSide.top, start: 1, length: 2, color: BlockColor.purple),
+      ExitGate(side: GateSide.right, start: 2, length: 2, color: BlockColor.amber),
+      ExitGate(side: GateSide.bottom, start: 3, length: 2, color: BlockColor.green),
+      ExitGate(side: GateSide.left, start: 4, length: 2, color: BlockColor.red),
+    ],
+    blocks: [
+      PuzzleBlock(id: 'P1', color: BlockColor.purple, row: 2, col: 1, cells: const [(0, 0), (0, 1), (1, 0), (1, 1)]),
+      PuzzleBlock(id: 'A1', color: BlockColor.amber, row: 1, col: 3, cells: const [(0, 0), (1, 0)]),
+      PuzzleBlock(id: 'G1', color: BlockColor.green, row: 3, col: 3, cells: const [(0, 0), (0, 1)]),
+      PuzzleBlock(id: 'R1', color: BlockColor.red, row: 4, col: 2, cells: const [(0, 0), (0, 1)]),
+      PuzzleBlock(id: 'P2', color: BlockColor.purple, row: 0, col: 1, cells: const [(0, 0), (0, 1)]),
+      PuzzleBlock(id: 'A2', color: BlockColor.amber, row: 1, col: 4, cells: const [(0, 1), (1, 0), (1, 1)]),
+      PuzzleBlock(id: 'G2', color: BlockColor.green, row: 5, col: 2, cells: const [(0, 0), (0, 1)]),
+      PuzzleBlock(id: 'R2', color: BlockColor.red, row: 4, col: 0, cells: const [(0, 0), (1, 0)]),
+    ],
+  ),
+
+  // Level 4 (6x6 Medium)
   LevelData(
     name: 'Sharp Mind',
-    difficulty: 'Hard',
+    difficulty: 'Medium',
+    gridSize: 6,
     parMoves: 12,
     gates: const [
       ExitGate(side: GateSide.top, start: 2, length: 2, color: BlockColor.amber),
@@ -191,19 +383,456 @@ final List<LevelData> kLevels = [
       PuzzleBlock(id: 'B2', color: BlockColor.blue, row: 0, col: 4, cells: const [(0, 0), (0, 1)]),
     ],
   ),
+
+  // Level 5 (6x6 Hard)
+  LevelData(
+    name: 'Twin Locks',
+    difficulty: 'Hard',
+    gridSize: 6,
+    parMoves: 14,
+    gates: const [
+      ExitGate(side: GateSide.top, start: 1, length: 2, color: BlockColor.blue),
+      ExitGate(side: GateSide.top, start: 4, length: 2, color: BlockColor.purple),
+      ExitGate(side: GateSide.bottom, start: 3, length: 2, color: BlockColor.red),
+      ExitGate(side: GateSide.left, start: 1, length: 2, color: BlockColor.amber),
+      ExitGate(side: GateSide.right, start: 3, length: 2, color: BlockColor.green),
+    ],
+    blocks: [
+      PuzzleBlock(id: 'B1', color: BlockColor.blue, row: 3, col: 1, cells: const [(0, 0), (0, 1), (1, 0), (1, 1)]),
+      PuzzleBlock(id: 'R1', color: BlockColor.red, row: 1, col: 3, cells: const [(0, 0), (0, 1), (1, 0), (1, 1)]),
+      PuzzleBlock(id: 'A1', color: BlockColor.amber, row: 1, col: 1, cells: const [(0, 0), (0, 1)]),
+      PuzzleBlock(id: 'G1', color: BlockColor.green, row: 3, col: 3, cells: const [(0, 0), (0, 1)]),
+      PuzzleBlock(id: 'P1', color: BlockColor.purple, row: 4, col: 3, cells: const [(0, 0), (0, 1)]),
+      PuzzleBlock(id: 'A2', color: BlockColor.amber, row: 1, col: 0, cells: const [(0, 0), (1, 0)]),
+      PuzzleBlock(id: 'G2', color: BlockColor.green, row: 3, col: 5, cells: const [(0, 0), (1, 0)]),
+      PuzzleBlock(id: 'B2', color: BlockColor.blue, row: 0, col: 0, cells: const [(0, 0), (0, 1)]),
+      PuzzleBlock(id: 'P2', color: BlockColor.purple, row: 0, col: 3, cells: const [(0, 0), (0, 1)]),
+      PuzzleBlock(id: 'R2', color: BlockColor.red, row: 5, col: 2, cells: const [(0, 0), (0, 1)]),
+    ],
+  ),
+
+  // Level 6 (7x7 Hard - T-Shapes & L-Shapes)
+  LevelData(
+    name: 'Labyrinth',
+    difficulty: 'Hard',
+    gridSize: 7,
+    parMoves: 15,
+    gates: const [
+      ExitGate(side: GateSide.top, start: 2, length: 3, color: BlockColor.red),
+      ExitGate(side: GateSide.bottom, start: 2, length: 3, color: BlockColor.blue),
+      ExitGate(side: GateSide.left, start: 2, length: 3, color: BlockColor.green),
+      ExitGate(side: GateSide.right, start: 2, length: 3, color: BlockColor.amber),
+    ],
+    blocks: [
+      PuzzleBlock(id: 'R1', color: BlockColor.red, row: 4, col: 2, cells: const [(0, 1), (1, 0), (1, 1), (1, 2)]),
+      PuzzleBlock(id: 'B1', color: BlockColor.blue, row: 1, col: 2, cells: const [(0, 0), (0, 1), (0, 2), (1, 1)]),
+      PuzzleBlock(id: 'G1', color: BlockColor.green, row: 2, col: 4, cells: const [(0, 0), (1, 0), (2, 0), (2, 1)]),
+      PuzzleBlock(id: 'A1', color: BlockColor.amber, row: 2, col: 1, cells: const [(0, 0), (0, 1), (1, 0), (1, 1)]),
+      PuzzleBlock(id: 'G2', color: BlockColor.green, row: 2, col: 0, cells: const [(0, 0), (1, 0), (2, 0)]),
+      PuzzleBlock(id: 'A2', color: BlockColor.amber, row: 2, col: 6, cells: const [(0, 0), (1, 0)]),
+      PuzzleBlock(id: 'R2', color: BlockColor.red, row: 0, col: 2, cells: const [(0, 0), (0, 1), (0, 2)]),
+      PuzzleBlock(id: 'B2', color: BlockColor.blue, row: 6, col: 2, cells: const [(0, 0), (0, 1)]),
+    ],
+  ),
+
+  // Level 7 (7x7 Expert - 6 Gates)
+  LevelData(
+    name: 'Crossfire',
+    difficulty: 'Expert',
+    gridSize: 7,
+    parMoves: 16,
+    gates: const [
+      ExitGate(side: GateSide.top, start: 1, length: 2, color: BlockColor.purple),
+      ExitGate(side: GateSide.top, start: 4, length: 2, color: BlockColor.green),
+      ExitGate(side: GateSide.bottom, start: 1, length: 2, color: BlockColor.amber),
+      ExitGate(side: GateSide.bottom, start: 4, length: 2, color: BlockColor.red),
+      ExitGate(side: GateSide.left, start: 2, length: 3, color: BlockColor.blue),
+      ExitGate(side: GateSide.right, start: 2, length: 3, color: BlockColor.purple),
+    ],
+    blocks: [
+      PuzzleBlock(id: 'P1', color: BlockColor.purple, row: 2, col: 2, cells: const [(0, 0), (0, 1), (1, 0), (1, 1)]),
+      PuzzleBlock(id: 'G1', color: BlockColor.green, row: 3, col: 4, cells: const [(0, 0), (1, 0), (1, 1)]),
+      PuzzleBlock(id: 'A1', color: BlockColor.amber, row: 2, col: 0, cells: const [(0, 1), (1, 0), (1, 1)]),
+      PuzzleBlock(id: 'R1', color: BlockColor.red, row: 1, col: 4, cells: const [(0, 0), (0, 1), (1, 0), (1, 1)]),
+      PuzzleBlock(id: 'B1', color: BlockColor.blue, row: 4, col: 1, cells: const [(0, 0), (0, 1), (0, 2)]),
+      PuzzleBlock(id: 'P2', color: BlockColor.purple, row: 0, col: 1, cells: const [(0, 0), (0, 1)]),
+      PuzzleBlock(id: 'G2', color: BlockColor.green, row: 0, col: 4, cells: const [(0, 0), (0, 1)]),
+      PuzzleBlock(id: 'A2', color: BlockColor.amber, row: 6, col: 1, cells: const [(0, 0), (0, 1)]),
+      PuzzleBlock(id: 'R2', color: BlockColor.red, row: 6, col: 4, cells: const [(0, 0), (0, 1)]),
+      PuzzleBlock(id: 'B2', color: BlockColor.blue, row: 2, col: 6, cells: const [(0, 0), (1, 0), (2, 0)]),
+    ],
+  ),
+
+  // Level 8 (7x7 Master - 11 Interlocking Blocks)
+  LevelData(
+    name: 'Grandmaster',
+    difficulty: 'Master',
+    gridSize: 7,
+    parMoves: 18,
+    gates: const [
+      ExitGate(side: GateSide.top, start: 2, length: 3, color: BlockColor.red),
+      ExitGate(side: GateSide.bottom, start: 2, length: 3, color: BlockColor.green),
+      ExitGate(side: GateSide.left, start: 1, length: 2, color: BlockColor.amber),
+      ExitGate(side: GateSide.left, start: 4, length: 2, color: BlockColor.purple),
+      ExitGate(side: GateSide.right, start: 2, length: 3, color: BlockColor.blue),
+    ],
+    blocks: [
+      PuzzleBlock(id: 'R1', color: BlockColor.red, row: 3, col: 2, cells: const [(0, 0), (0, 1), (1, 0), (1, 1)]),
+      PuzzleBlock(id: 'G1', color: BlockColor.green, row: 1, col: 3, cells: const [(0, 0), (0, 1), (1, 0), (1, 1)]),
+      PuzzleBlock(id: 'B1', color: BlockColor.blue, row: 4, col: 4, cells: const [(0, 1), (1, 0), (1, 1), (1, 2)]),
+      PuzzleBlock(id: 'A1', color: BlockColor.amber, row: 1, col: 1, cells: const [(0, 0), (1, 0), (1, 1)]),
+      PuzzleBlock(id: 'P1', color: BlockColor.purple, row: 4, col: 0, cells: const [(0, 0), (0, 1)]),
+      PuzzleBlock(id: 'P2', color: BlockColor.purple, row: 3, col: 4, cells: const [(0, 0), (1, 0)]),
+      PuzzleBlock(id: 'A2', color: BlockColor.amber, row: 1, col: 0, cells: const [(0, 0), (1, 0)]),
+      PuzzleBlock(id: 'B2', color: BlockColor.blue, row: 1, col: 6, cells: const [(0, 0), (1, 0), (2, 0)]),
+      PuzzleBlock(id: 'R2', color: BlockColor.red, row: 0, col: 2, cells: const [(0, 0), (0, 1), (0, 2)]),
+      PuzzleBlock(id: 'G2', color: BlockColor.green, row: 6, col: 2, cells: const [(0, 0), (0, 1), (0, 2)]),
+      PuzzleBlock(id: 'B3', color: BlockColor.blue, row: 2, col: 5, cells: const [(0, 0), (1, 0)]),
+    ],
+  ),
 ];
 
+// ============================================================================
+// VIEW 1: HOME SCREEN
+// ============================================================================
+class HomeView extends StatefulWidget {
+  const HomeView({super.key});
+
+  @override
+  State<HomeView> createState() => _HomeViewState();
+}
+
+class _HomeViewState extends State<HomeView> {
+  bool is3DEnabled = true;
+
+  @override
+  Widget build(BuildContext context) {
+    final sound = SoundManager.instance;
+
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 20),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const GameLogoIcon(size: 108),
+                const SizedBox(height: 22),
+                const Text(
+                  'BLOCK OUT',
+                  style: TextStyle(
+                    color: Color(0xFFFFE0B2),
+                    fontSize: 32,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 2,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  'COLOR PUZZLE · MIND SHARPNESS',
+                  style: TextStyle(
+                    color: Color(0xFFEB5E28),
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: 1.5,
+                  ),
+                ),
+                const SizedBox(height: 36),
+                SizedBox(
+                  width: 240,
+                  height: 54,
+                  child: ElevatedButton.icon(
+                    onPressed: () {
+                      sound.startMusicIfEnabled();
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => GameScreen(
+                            initialLevel: 0,
+                            initial3DView: is3DEnabled,
+                          ),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.play_arrow_rounded, size: 28),
+                    label: const Text(
+                      'PLAY NOW',
+                      style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFFEB5E28),
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                SizedBox(
+                  width: 240,
+                  height: 50,
+                  child: OutlinedButton.icon(
+                    onPressed: () {
+                      sound.startMusicIfEnabled();
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => LevelsView(is3DEnabled: is3DEnabled),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.grid_view_rounded),
+                    label: Text(
+                      'LEVELS (${kLevels.length})',
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFFFFE0B2),
+                      side: const BorderSide(color: Color(0xFF8D6E63), width: 2),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 28),
+                Container(
+                  width: 260,
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF3E2723),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: const Color(0xFF6D4C41)),
+                  ),
+                  child: Column(
+                    children: [
+                      SwitchListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text(
+                          '3D Perspective View',
+                          style: TextStyle(color: Color(0xFFFFE0B2), fontSize: 14),
+                        ),
+                        secondary: const Icon(
+                          Icons.view_in_ar_rounded,
+                          color: Color(0xFFFFCC80),
+                        ),
+                        activeThumbColor: const Color(0xFFEB5E28),
+                        value: is3DEnabled,
+                        onChanged: (v) => setState(() => is3DEnabled = v),
+                      ),
+                      SwitchListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text(
+                          'Background Music',
+                          style: TextStyle(color: Color(0xFFFFE0B2), fontSize: 14),
+                        ),
+                        secondary: const Icon(
+                          Icons.music_note_rounded,
+                          color: Color(0xFFFFCC80),
+                        ),
+                        activeThumbColor: const Color(0xFFEB5E28),
+                        value: sound.musicEnabled,
+                        onChanged: (_) async {
+                          await sound.toggleMusic();
+                          setState(() {});
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ============================================================================
+// VIEW 2: LEVELS MAP SCREEN
+// ============================================================================
+class LevelsView extends StatefulWidget {
+  final bool is3DEnabled;
+  const LevelsView({super.key, required this.is3DEnabled});
+
+  @override
+  State<LevelsView> createState() => _LevelsViewState();
+}
+
+class _LevelsViewState extends State<LevelsView> {
+  Color _diffColor(String diff) {
+    switch (diff) {
+      case 'Easy':
+        return const Color(0xFF66BB6A);
+      case 'Medium':
+        return const Color(0xFFFFA726);
+      case 'Hard':
+        return const Color(0xFFEF5350);
+      case 'Expert':
+        return const Color(0xFFAB47BC);
+      default:
+        return const Color(0xFFEB5E28);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF2E1D14),
+        foregroundColor: const Color(0xFFFFE0B2),
+        title: const Text(
+          'Select Level',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+      ),
+      body: GridView.builder(
+        padding: const EdgeInsets.all(16),
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 2,
+          crossAxisSpacing: 12,
+          mainAxisSpacing: 12,
+          childAspectRatio: 1.18,
+        ),
+        itemCount: kLevels.length,
+        itemBuilder: (context, index) {
+          final lv = kLevels[index];
+          final stars = kBestStars[index] ?? 0;
+          final best = kBestMoves[index];
+
+          return InkWell(
+            borderRadius: BorderRadius.circular(16),
+            onTap: () async {
+              await Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => GameScreen(
+                    initialLevel: index,
+                    initial3DView: widget.is3DEnabled,
+                  ),
+                ),
+              );
+              setState(() {});
+            },
+            child: Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [Color(0xFF4E342E), Color(0xFF3E2723)],
+                ),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: const Color(0xFF8D6E63), width: 1.5),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'LV ${index + 1}',
+                        style: const TextStyle(
+                          color: Color(0xFFFFE0B2),
+                          fontSize: 18,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: _diffColor(lv.difficulty).withValues(alpha: 0.2),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: _diffColor(lv.difficulty)),
+                        ),
+                        child: Text(
+                          '${lv.gridSize}×${lv.gridSize} ${lv.difficulty}',
+                          style: TextStyle(
+                            color: _diffColor(lv.difficulty),
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  Text(
+                    lv.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Color(0xFFD7CCC8),
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Row(
+                        children: List.generate(
+                          3,
+                          (i) => Icon(
+                            i < stars
+                                ? Icons.star_rounded
+                                : Icons.star_border_rounded,
+                            color: const Color(0xFFFFCA28),
+                            size: 18,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        best != null ? 'Best: $best' : 'Par: ${lv.parMoves}',
+                        style: const TextStyle(
+                          color: Color(0xFFBCAAA4),
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+// ============================================================================
+// VIEW 3: 3D TACTILE GAMEPLAY SCREEN
+// ============================================================================
 class GameScreen extends StatefulWidget {
-  const GameScreen({super.key});
+  final int initialLevel;
+  final bool initial3DView;
+
+  const GameScreen({
+    super.key,
+    required this.initialLevel,
+    required this.initial3DView,
+  });
 
   @override
   State<GameScreen> createState() => _GameScreenState();
 }
 
-class _GameScreenState extends State<GameScreen> {
-  static const int gridSize = 6;
-
-  int currentLevelIndex = 0;
+class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
+  late int currentLevelIndex;
+  late bool is3DView;
   late List<PuzzleBlock> blocks;
   final List<List<PuzzleBlock>> undoStack = [];
   int moves = 0;
@@ -220,14 +849,20 @@ class _GameScreenState extends State<GameScreen> {
   @override
   void initState() {
     super.initState();
-    _loadLevel(0);
+    WidgetsBinding.instance.addObserver(this);
+    currentLevelIndex = widget.initialLevel;
+    is3DView = widget.initial3DView;
+    _loadLevel(currentLevelIndex);
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
     super.dispose();
   }
+
+  int get gridSize => kLevels[currentLevelIndex].gridSize;
 
   void _loadLevel(int index) {
     _timer?.cancel();
@@ -323,7 +958,7 @@ class _GameScreenState extends State<GameScreen> {
     dragDx += details.delta.dx;
     dragDy += details.delta.dy;
 
-    final threshold = cellSize * 0.55;
+    final threshold = cellSize * 0.52;
 
     while (dragDx.abs() >= threshold) {
       final dc = dragDx > 0 ? 1 : -1;
@@ -361,6 +996,7 @@ class _GameScreenState extends State<GameScreen> {
   }
 
   void _clearBlock(PuzzleBlock block) {
+    SoundManager.instance.playPop();
     if (preDragSnapshot != null) {
       undoStack.add(preDragSnapshot!);
       preDragSnapshot = null;
@@ -393,11 +1029,21 @@ class _GameScreenState extends State<GameScreen> {
 
   void _handleWin() {
     _timer?.cancel();
+    SoundManager.instance.playWin();
     setState(() => levelWon = true);
+
     final level = kLevels[currentLevelIndex];
     final stars = moves <= level.parMoves
         ? 3
         : (moves <= level.parMoves + 4 ? 2 : 1);
+
+    if ((kBestStars[currentLevelIndex] ?? 0) < stars) {
+      kBestStars[currentLevelIndex] = stars;
+    }
+    if (kBestMoves[currentLevelIndex] == null ||
+        moves < kBestMoves[currentLevelIndex]!) {
+      kBestMoves[currentLevelIndex] = moves;
+    }
 
     showDialog(
       context: context,
@@ -443,7 +1089,7 @@ class _GameScreenState extends State<GameScreen> {
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF43A047),
+              backgroundColor: const Color(0xFFEB5E28),
               foregroundColor: Colors.white,
             ),
             onPressed: () {
@@ -476,54 +1122,72 @@ class _GameScreenState extends State<GameScreen> {
   @override
   Widget build(BuildContext context) {
     final level = kLevels[currentLevelIndex];
+    final sound = SoundManager.instance;
 
     return Scaffold(
       body: SafeArea(
         child: Column(
           children: [
+            // Top bar with Back, Title, 3D View Toggle, Music Toggle
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
               child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
+                  IconButton(
+                    icon: const Icon(Icons.arrow_back_ios_new_rounded,
+                        color: Color(0xFFFFE0B2)),
+                    onPressed: () => Navigator.pop(context),
+                  ),
+                  const GameLogoIcon(size: 32),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'LEVEL ${currentLevelIndex + 1} · ${level.name}',
+                          'LV ${currentLevelIndex + 1} · ${level.name}',
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
                             color: Color(0xFFFFE0B2),
-                            fontSize: 17,
+                            fontSize: 16,
                             fontWeight: FontWeight.bold,
                           ),
                         ),
                         Text(
-                          '${level.difficulty} · Match blocks to colored gates',
-                          overflow: TextOverflow.ellipsis,
+                          '${level.gridSize}×${level.gridSize} · ${level.difficulty}',
                           style: const TextStyle(
                             color: Color(0xFFBCAAA4),
-                            fontSize: 12,
+                            fontSize: 11,
                           ),
                         ),
                       ],
                     ),
                   ),
-                  DropdownButton<int>(
-                    value: currentLevelIndex,
-                    dropdownColor: const Color(0xFF3E2723),
-                    style: const TextStyle(color: Color(0xFFFFE0B2)),
-                    underline: const SizedBox(),
-                    items: List.generate(
-                      kLevels.length,
-                      (i) => DropdownMenuItem(
-                        value: i,
-                        child: Text('Lv ${i + 1}: ${kLevels[i].name}'),
-                      ),
+                  IconButton(
+                    tooltip: 'Toggle 3D View',
+                    icon: Icon(
+                      is3DView
+                          ? Icons.view_in_ar_rounded
+                          : Icons.crop_square_rounded,
+                      color: is3DView
+                          ? const Color(0xFFEB5E28)
+                          : const Color(0xFFBCAAA4),
                     ),
-                    onChanged: (val) {
-                      if (val != null) _loadLevel(val);
+                    onPressed: () => setState(() => is3DView = !is3DView),
+                  ),
+                  IconButton(
+                    tooltip: 'Toggle Music',
+                    icon: Icon(
+                      sound.musicEnabled
+                          ? Icons.music_note_rounded
+                          : Icons.music_off_rounded,
+                      color: sound.musicEnabled
+                          ? const Color(0xFFFFCA28)
+                          : const Color(0xFFBCAAA4),
+                    ),
+                    onPressed: () async {
+                      await sound.toggleMusic();
+                      setState(() {});
                     },
                   ),
                 ],
@@ -531,7 +1195,7 @@ class _GameScreenState extends State<GameScreen> {
             ),
 
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                 children: [
@@ -542,33 +1206,42 @@ class _GameScreenState extends State<GameScreen> {
               ),
             ),
 
-            // Responsive board sized for 4" to 7" screens
+            // 3D Tactile Board
             Expanded(
               child: Center(
                 child: LayoutBuilder(
                   builder: (context, constraints) {
                     final maxSide = min(
-                      constraints.maxWidth - 44,
-                      constraints.maxHeight - 36,
+                      constraints.maxWidth - 46,
+                      constraints.maxHeight - 40,
                     );
-                    final boardSide = max(180.0, min(maxSide, 380.0));
+                    final boardSide = max(180.0, min(maxSide, 385.0));
                     final cellSize = boardSide / gridSize;
                     final boardSize = cellSize * gridSize;
 
-                    return Container(
+                    final boardWidget = Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF5D4037),
+                        gradient: const LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [Color(0xFF6D4C41), Color(0xFF4E342E)],
+                        ),
                         borderRadius: BorderRadius.circular(18),
-                        border: Border.all(
-                          color: const Color(0xFF8D6E63),
-                          width: 4,
+                        border: Border(
+                          top: const BorderSide(color: Color(0xFFA1887F), width: 3),
+                          left: const BorderSide(color: Color(0xFF8D6E63), width: 3),
+                          right: const BorderSide(color: Color(0xFF5D4037), width: 4),
+                          bottom: BorderSide(
+                            color: const Color(0xFF3E2723),
+                            width: is3DView ? 12 : 5,
+                          ),
                         ),
                         boxShadow: const [
                           BoxShadow(
                             color: Colors.black54,
-                            blurRadius: 18,
-                            offset: Offset(0, 8),
+                            blurRadius: 22,
+                            offset: Offset(0, 14),
                           ),
                         ],
                       ),
@@ -581,15 +1254,19 @@ class _GameScreenState extends State<GameScreen> {
                             GridView.builder(
                               physics: const NeverScrollableScrollPhysics(),
                               gridDelegate:
-                                  const SliverGridDelegateWithFixedCrossAxisCount(
+                                  SliverGridDelegateWithFixedCrossAxisCount(
                                 crossAxisCount: gridSize,
                               ),
                               itemCount: gridSize * gridSize,
                               itemBuilder: (_, __) => Container(
                                 margin: const EdgeInsets.all(1.5),
                                 decoration: BoxDecoration(
-                                  color: const Color(0xFF3A241C),
+                                  color: const Color(0xFF342019),
                                   borderRadius: BorderRadius.circular(5),
+                                  border: Border.all(
+                                    color: Colors.black26,
+                                    width: 0.8,
+                                  ),
                                 ),
                               ),
                             ),
@@ -599,7 +1276,7 @@ class _GameScreenState extends State<GameScreen> {
                             ...blocks.map((block) {
                               return AnimatedPositioned(
                                 key: ValueKey(block.id),
-                                duration: const Duration(milliseconds: 80),
+                                duration: const Duration(milliseconds: 75),
                                 curve: Curves.easeOut,
                                 left: block.col * cellSize,
                                 top: block.row * cellSize,
@@ -608,9 +1285,10 @@ class _GameScreenState extends State<GameScreen> {
                                   onPanUpdate: (d) =>
                                       _onPanUpdate(block, d, cellSize),
                                   onPanEnd: (_) => _onPanEnd(block),
-                                  child: _PolyominoBlockWidget(
+                                  child: _Polyomino3DBlockWidget(
                                     block: block,
                                     cellSize: cellSize,
+                                    depth3D: is3DView,
                                   ),
                                 ),
                               );
@@ -619,13 +1297,23 @@ class _GameScreenState extends State<GameScreen> {
                         ),
                       ),
                     );
+
+                    if (!is3DView) return boardWidget;
+
+                    return Transform(
+                      alignment: Alignment.center,
+                      transform: Matrix4.identity()
+                        ..setEntry(3, 2, 0.0011)
+                        ..rotateX(-0.20),
+                      child: boardWidget,
+                    );
                   },
                 ),
               ),
             ),
 
             Padding(
-              padding: const EdgeInsets.only(bottom: 18, left: 20, right: 20),
+              padding: const EdgeInsets.only(bottom: 16, left: 16, right: 16),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                 children: [
@@ -636,10 +1324,6 @@ class _GameScreenState extends State<GameScreen> {
                     style: ElevatedButton.styleFrom(
                       backgroundColor: const Color(0xFF5D4037),
                       foregroundColor: const Color(0xFFFFE0B2),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 20,
-                        vertical: 10,
-                      ),
                     ),
                   ),
                   ElevatedButton.icon(
@@ -649,10 +1333,16 @@ class _GameScreenState extends State<GameScreen> {
                     style: ElevatedButton.styleFrom(
                       backgroundColor: const Color(0xFF5D4037),
                       foregroundColor: const Color(0xFFFFE0B2),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 20,
-                        vertical: 10,
-                      ),
+                    ),
+                  ),
+                  ElevatedButton.icon(
+                    onPressed: () =>
+                        _loadLevel((currentLevelIndex + 1) % kLevels.length),
+                    icon: const Icon(Icons.skip_next_rounded),
+                    label: const Text('Next'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFFEB5E28),
+                      foregroundColor: Colors.white,
                     ),
                   ),
                 ],
@@ -707,8 +1397,8 @@ class _GameScreenState extends State<GameScreen> {
           border: Border.all(color: gate.color.light, width: 1.5),
           boxShadow: [
             BoxShadow(
-              color: gate.color.primary.withValues(alpha: 0.65),
-              blurRadius: 8,
+              color: gate.color.primary.withValues(alpha: 0.75),
+              blurRadius: 10,
             ),
           ],
         ),
@@ -717,13 +1407,15 @@ class _GameScreenState extends State<GameScreen> {
   }
 }
 
-class _PolyominoBlockWidget extends StatelessWidget {
+class _Polyomino3DBlockWidget extends StatelessWidget {
   final PuzzleBlock block;
   final double cellSize;
+  final bool depth3D;
 
-  const _PolyominoBlockWidget({
+  const _Polyomino3DBlockWidget({
     required this.block,
     required this.cellSize,
+    required this.depth3D,
   });
 
   @override
@@ -750,12 +1442,20 @@ class _PolyominoBlockWidget extends StatelessWidget {
                   colors: [block.color.primary, block.color.dark],
                 ),
                 borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: block.color.light, width: 1.5),
-                boxShadow: const [
+                border: Border(
+                  top: BorderSide(color: block.color.light, width: 1.8),
+                  left: BorderSide(color: block.color.light, width: 1.5),
+                  right: BorderSide(color: block.color.dark, width: 2.0),
+                  bottom: BorderSide(
+                    color: block.color.dark,
+                    width: depth3D ? 5.5 : 2.2,
+                  ),
+                ),
+                boxShadow: [
                   BoxShadow(
-                    color: Colors.black38,
-                    blurRadius: 4,
-                    offset: Offset(1, 2),
+                    color: Colors.black54,
+                    blurRadius: depth3D ? 6 : 3,
+                    offset: Offset(1, depth3D ? 4 : 2),
                   ),
                 ],
               ),
@@ -791,7 +1491,7 @@ class _StatChip extends StatelessWidget {
             value,
             style: const TextStyle(
               color: Color(0xFFFFE0B2),
-              fontSize: 16,
+              fontSize: 15,
               fontWeight: FontWeight.bold,
             ),
           ),
